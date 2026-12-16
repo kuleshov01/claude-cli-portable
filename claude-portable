@@ -19,6 +19,33 @@ MODELS_FILE="${CODEX_MODELS_FILE:-$DATA_DIR/models.txt}"
 ENV_FILE="$DATA_DIR/env"
 GATEWAY='http://127.0.0.1:18766'
 
+# --- Изолированный режим (разработка): --isolate перенаправляет конфиг CLI
+# в .isolate/ репозитория через CLAUDE_CONFIG_DIR. Глобальные ~/.claude
+# (плагины, скиллы, хуки, settings.json) и ~/.claude.json не читаются и не
+# изменяются. Флаг изымается и CLI не передаётся.
+cli_args=()
+isolate=0
+for arg in "$@"; do
+  if [ "$arg" = "--isolate" ]; then
+    isolate=1
+  else
+    cli_args+=("$arg")
+  fi
+done
+if [ "$isolate" = 1 ]; then
+  ISOLATE_DIR="$ROOT/.isolate"
+  mkdir -p "$ISOLATE_DIR/claude"
+  chmod 700 "$ISOLATE_DIR/claude" 2>/dev/null || true
+  export CLAUDE_CONFIG_DIR="$ISOLATE_DIR/claude"
+  # Свежий конфиг: онбординг помечаем пройденным — экран выбора способа
+  # входа в этой сборке не нужен, аутентификация задаётся окружением.
+  if [ ! -s "$ISOLATE_DIR/claude/.claude.json" ]; then
+    printf '%s\n' '{"hasCompletedOnboarding":true,"theme":"dark"}' \
+      >"$ISOLATE_DIR/claude/.claude.json" 2>/dev/null || true
+  fi
+  printf '%s\n' "Изолированный режим: конфиг CLI — $ISOLATE_DIR/claude; глобальные ~/.claude* не используются." >&2
+fi
+
 # Читаем только настройки portable, не исполняя содержимое файла.
 if [ -f "$ENV_FILE" ]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -35,6 +62,16 @@ if [ -f "$ENV_FILE" ]; then
 fi
 if [ "$provider" = zai ] && [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
   printf '%s\n' 'Ключ GLM не задан: GPT работает, GLM-запросы отклоняются до ввода ключа (/connect, клавиша k).' >&2
+fi
+
+# --- Фича-флаги OSS: AGENT_TRIGGERS включён по умолчанию (source/scripts/
+# ccOssFeatures.ts). Переменная окружения приоритетнее — в том числе пустая
+# (явное выключение всех флагов). Иначе launcher подставляет файл features,
+# которым управляет команда /triggers внутри CLI (клавиша e).
+FEATURES_FILE="$DATA_DIR/features"
+if [ -z "${CLAUDE_OSS_FEATURES+x}" ] && [ -f "$FEATURES_FILE" ]; then
+  saved_features="$(sed -n 's/^CLAUDE_OSS_FEATURES=//p' "$FEATURES_FILE" 2>/dev/null | head -n 1 || true)"
+  export CLAUDE_OSS_FEATURES="${saved_features:-}"
 fi
 
 # --- Автозапуск mux: шлюз GPT на 127.0.0.1:18766 поднимается в фоне,
@@ -64,7 +101,7 @@ if ! gateway_ok; then
       sleep 0.5
     done
     if [ -n "$mux_ready" ]; then
-      printf '%s\n' "Mux запущен в фоне (PID $mux_pid). Останов: pkill claude-code-mux. Лог: $mux_log"
+      printf '%s\n' "Mux запущен в фоне (PID $mux_pid). Останов: pkill claude-code-mux. Лог: $mux_log" >&2
     else
       printf '%s\n' "Mux не удалось запустить (порт 18766 занят или ошибка); GPT недоступен. Лог: $mux_log" >&2
     fi
@@ -82,7 +119,7 @@ if gateway_ok; then
     models_dir="$(dirname "$MODELS_FILE")"
     if mkdir -p "$models_dir" 2>/dev/null; then
       models_tmp="$models_dir/.models-$$"
-      if printf '%s\n' "$codex_ids" | tr ' ' '\n' >"$models_tmp" 2>/dev/null; then
+      if { printf '%s\n' "$codex_ids" | tr ' ' '\n' >"$models_tmp"; } 2>/dev/null; then
         mv -f "$models_tmp" "$MODELS_FILE" 2>/dev/null || rm -f "$models_tmp" 2>/dev/null || true
       else
         rm -f "$models_tmp" 2>/dev/null || true
@@ -115,4 +152,4 @@ export ANTHROPIC_DEFAULT_SONNET_MODEL="${ANTHROPIC_MODEL:-}"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="${ANTHROPIC_SMALL_FAST_MODEL:-}"
 export CLAUDE_CODE_LOCAL_PROVIDER="$provider"
 export USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1
-exec bun run "$ROOT/source/claude-oss.tsx" "$@"
+exec bun run "$ROOT/source/claude-oss.tsx" ${cli_args[@]+"${cli_args[@]}"}

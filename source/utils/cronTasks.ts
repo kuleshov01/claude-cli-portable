@@ -29,6 +29,12 @@ import { jsonStringify } from './slowOperations.js'
 
 export type CronTask = {
   id: string
+  /**
+   * Optional short human-readable label. Shown in /automations and
+   * /triggers instead of the prompt snippet when set; the prompt stays the
+   * authoritative payload. Trimmed, non-empty; absent on old files.
+   */
+  name?: string
   /** 5-field cron string (local time) — validated on write, re-validated on read. */
   cron: string
   /** Prompt to enqueue when the task fires. */
@@ -124,11 +130,18 @@ export async function readCronTasks(dir?: string): Promise<CronTask[]> {
       )
       continue
     }
+    // Name is optional: keep the trimmed non-empty string, drop anything
+    // else (empty string, non-string) so it reads back as undefined.
+    const normalizedName =
+      typeof t.name === 'string' && t.name.trim() !== ''
+        ? t.name.trim()
+        : undefined
     out.push({
       id: t.id,
       cron: t.cron,
       prompt: t.prompt,
       createdAt: t.createdAt,
+      ...(normalizedName !== undefined ? { name: normalizedName } : {}),
       ...(typeof t.lastFiredAt === 'number'
         ? { lastFiredAt: t.lastFiredAt }
         : {}),
@@ -197,15 +210,18 @@ export async function addCronTask(
   recurring: boolean,
   durable: boolean,
   agentId?: string,
+  name?: string,
 ): Promise<string> {
   // Short ID — 8 hex chars is plenty for MAX_JOBS=50, avoids slice/prefix
   // juggling between the tool layer (shows short IDs) and disk.
   const id = randomUUID().slice(0, 8)
+  const normalizedName = name?.trim() || undefined
   const task = {
     id,
     cron,
     prompt,
     createdAt: Date.now(),
+    ...(normalizedName !== undefined ? { name: normalizedName } : {}),
     ...(recurring ? { recurring: true } : {}),
   }
   if (!durable) {
@@ -245,6 +261,65 @@ export async function removeCronTasks(
   const remaining = tasks.filter(t => !idSet.has(t.id))
   if (remaining.length === tasks.length) return
   await writeCronTasks(remaining, dir)
+}
+
+/**
+ * Patch a file-backed task by id: any of cron / prompt / recurring, keeping
+ * the rest of the record intact. Read-modify-write like removeCronTasks.
+ *
+ * The cron string is validated HERE, not just in the tool/UI layer:
+ * readCronTasks() silently drops tasks with invalid cron strings, so an
+ * unvalidated write would make the task vanish on the next read.
+ *
+ * When the cron expression CHANGES, the schedule anchor is reset
+ * (createdAt = now, lastFiredAt dropped): an edited schedule should fire at
+ * its next fresh occurrence, not catch-up-fire for windows that elapsed
+ * under the old cron. Prompt-only and recurring-only edits keep the anchor
+ * so the pending schedule is untouched.
+ *
+ * Returns false when no task with the id exists (another session raced us).
+ * Throws on an invalid cron. Session-only tasks are never touched — they
+ * live in the in-memory store, not in the file.
+ */
+export async function updateCronTask(
+  id: string,
+  patch: { cron?: string; prompt?: string; recurring?: boolean; name?: string },
+  dir?: string,
+): Promise<boolean> {
+  const normalizedCron =
+    patch.cron === undefined
+      ? undefined
+      : patch.cron.trim().replace(/\s+/g, ' ')
+  if (normalizedCron !== undefined && !parseCronExpression(normalizedCron)) {
+    throw new Error(
+      `Invalid cron expression '${normalizedCron}'. Expected 5 fields: M H DoM Mon DoW.`,
+    )
+  }
+  const tasks = await readCronTasks(dir)
+  const task = tasks.find(t => t.id === id)
+  if (!task) return false
+  const cronChanged =
+    normalizedCron !== undefined && normalizedCron !== task.cron
+  if (normalizedCron !== undefined) task.cron = normalizedCron
+  if (patch.prompt !== undefined) task.prompt = patch.prompt
+  if (patch.recurring !== undefined) {
+    // Canonical on-disk shape: recurring is present only when true.
+    if (patch.recurring) task.recurring = true
+    else delete task.recurring
+  }
+  if (patch.name !== undefined) {
+    // Trimmed non-empty sets the label; empty clears it. Canonical shape:
+    // absent rather than empty-string on disk.
+    const normalizedName = patch.name.trim()
+    if (normalizedName === '') delete task.name
+    else task.name = normalizedName
+  }
+  if (cronChanged) {
+    task.createdAt = Date.now()
+    delete task.lastFiredAt
+  }
+  await writeCronTasks(tasks, dir)
+  return true
 }
 
 /**

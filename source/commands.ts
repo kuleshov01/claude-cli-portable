@@ -1,5 +1,6 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import addDir from './commands/add-dir/index.js'
+import back from './commands/back/index.js'
 import autofixPr from './commands/autofix-pr/index.js'
 import backfillSessions from './commands/backfill-sessions/index.js'
 import btw from './commands/btw/index.js'
@@ -174,6 +175,8 @@ import exit from './commands/exit/index.js'
 import exportCommand from './commands/export/index.js'
 import model from './commands/model/index.js'
 import connect from './commands/connect/index.js'
+import triggers from './commands/triggers/index.js'
+import automations from './commands/automations/index.js'
 import tag from './commands/tag/index.js'
 import outputStyle from './commands/output-style/index.js'
 import remoteEnv from './commands/remote-env/index.js'
@@ -258,8 +261,10 @@ export const INTERNAL_ONLY_COMMANDS = [
 // since underlying functions read from config, which can't be read at module initialization time
 const COMMANDS = memoize((): Command[] => [
   addDir,
+  back,
   advisor,
   agents,
+  automations,
   branch,
   btw,
   chrome,
@@ -268,6 +273,7 @@ const COMMANDS = memoize((): Command[] => [
   compact,
   config,
   connect,
+  triggers,
   copy,
   desktop,
   context,
